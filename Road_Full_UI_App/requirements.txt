@@ -1,0 +1,8 @@
+Flask
+Flask-Login
+Flask-SQLAlchemy
+numpy
+requests
+opencv-python-headless
+reportlab
+gunicorn

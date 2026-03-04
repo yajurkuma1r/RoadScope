@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>RoadScope</title>
+    <meta charset="UTF-8">
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+    <style>
+        body {
+            font-family: Arial;
+            background: #0f0f0f;
+            color: white;
+            margin: 0;
+            padding: 30px;
+        }
+
+        h1, h2 { text-align: center; }
+
+        .top-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .box {
+            background: #1a1a1a;
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 25px;
+        }
+
+        input[type="text"] {
+            padding: 10px;
+            width: 60%;
+            border-radius: 6px;
+            border: none;
+        }
+
+        button {
+            padding: 10px 20px;
+            background: #00c2ff;
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+            cursor: pointer;
+            margin: 5px;
+        }
+
+        button:hover { background: #009dcf; }
+
+        #map {
+            height: 450px;
+            border-radius: 12px;
+            margin-top: 15px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 30px;
+        }
+
+        th, td {
+            border: 1px solid #333;
+            padding: 10px;
+            text-align: center;
+        }
+
+        th {
+            background: #00c2ff;
+            color: black;
+        }
+
+        .good { background-color: rgba(0,255,0,0.2); }
+        .moderate { background-color: rgba(255,193,7,0.2); }
+        .poor { background-color: rgba(255,0,0,0.2); }
+
+        .charts {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 25px;
+        }
+
+        canvas {
+            background: #1a1a1a;
+            border-radius: 12px;
+            padding: 15px;
+        }
+
+        /* ===== LOADING OVERLAY ===== */
+
+        #loadingOverlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.7);
+            z-index: 9999;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+        }
+
+        .spinner {
+            border: 8px solid #1a1a1a;
+            border-top: 8px solid #00c2ff;
+            border-radius: 50%;
+            width: 70px;
+            height: 70px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+    </style>
+</head>
+
+<body>
+
+<!-- LOADING OVERLAY -->
+<div id="loadingOverlay">
+    <div class="spinner"></div>
+    <p style="margin-top:20px;">Processing... Please wait</p>
+</div>
+
+<div class="top-bar">
+    <h1>RoadScope Dashboard</h1>
+    <div>
+        <a href="/history"><button>History</button></a>
+        <a href="/logout"><button>Logout</button></a>
+    </div>
+</div>
+
+<div class="box">
+    <h2>Search → Adjust Pin → Add Location</h2>
+
+    <div style="text-align:center; margin-bottom:15px;">
+        <input type="text" id="streetInput" placeholder="Enter street name...">
+        <button onclick="searchStreet()">Search</button>
+        <button onclick="addLocation()">Add Location</button>
+    </div>
+
+    <div id="map"></div>
+
+    <div style="text-align:center; margin-top:15px;">
+        <button onclick="analyzeAllPins()">Analyze All Locations</button>
+        <button onclick="clearPins()">Clear All</button>
+        <button onclick="downloadPDF()">Download PDF Report</button>
+    </div>
+</div>
+
+<table id="resultsTable">
+    <thead>
+        <tr>
+            <th>Location</th>
+            <th>RQI</th>
+            <th>Condition</th>
+            <th>Avg Speed</th>
+            <th>Vehicles</th>
+            <th>Accidents</th>
+        </tr>
+    </thead>
+    <tbody></tbody>
+</table>
+
+<h2>Comparison Charts</h2>
+
+<div class="charts">
+    <canvas id="rqiChart"></canvas>
+    <canvas id="speedChart"></canvas>
+    <canvas id="vehicleChart"></canvas>
+    <canvas id="accidentChart"></canvas>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function() {
+
+let previewMarker = null;
+let savedMarkers = [];
+let selectedLocations = [];
+let latestResults = [];
+
+let rqiChart, speedChart, vehicleChart, accidentChart;
+
+function showLoading() {
+    document.getElementById("loadingOverlay").style.display = "flex";
+}
+
+function hideLoading() {
+    document.getElementById("loadingOverlay").style.display = "none";
+}
+
+/* MAP INIT */
+const map = L.map('map').setView([28.6139, 77.2090], 12);
+
+L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { attribution: 'Tiles © Esri' }
+).addTo(map);
+
+/* SEARCH */
+window.searchStreet = async function() {
+
+    const street = document.getElementById("streetInput").value;
+    if (!street) return alert("Enter street name.");
+
+    showLoading();
+
+    try {
+        const response = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&q=${street}`
+        );
+
+        const data = await response.json();
+        if (data.length === 0) return alert("Street not found.");
+
+        const lat = parseFloat(data[0].lat);
+        const lng = parseFloat(data[0].lon);
+
+        map.setView([lat, lng], 16);
+
+        if (previewMarker) map.removeLayer(previewMarker);
+        previewMarker = L.marker([lat, lng], { draggable: true }).addTo(map);
+
+    } catch (error) {
+        alert("Search failed.");
+        console.error(error);
+    } finally {
+        hideLoading();
+    }
+};
+
+/* ADD LOCATION */
+window.addLocation = function() {
+
+    if (!previewMarker) {
+        alert("Search and position a pin first.");
+        return;
+    }
+
+    const position = previewMarker.getLatLng();
+    const finalMarker = L.marker(position).addTo(map);
+
+    const locationName = document.getElementById("streetInput").value || 
+        `Location (${position.lat.toFixed(3)}, ${position.lng.toFixed(3)})`;
+
+    savedMarkers.push(finalMarker);
+
+    selectedLocations.push({ 
+        lat: position.lat, 
+        lng: position.lng,
+        name: locationName
+    });
+
+    map.removeLayer(previewMarker);
+    previewMarker = null;
+};
+
+/* ANALYZE */
+window.analyzeAllPins = async function() {
+
+    if (selectedLocations.length === 0) {
+        alert("Add at least one location.");
+        return;
+    }
+
+    showLoading();
+
+    try {
+        const response = await fetch("/analyze-map-multiple", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ locations: selectedLocations })
+        });
+
+        const data = await response.json();
+        latestResults = data.Results;
+
+        displayResults(latestResults);
+        createCharts(latestResults);
+
+    } catch (error) {
+        alert("Analysis failed.");
+        console.error(error);
+    } finally {
+        hideLoading();
+    }
+};
+
+/* CLEAR */
+window.clearPins = function() {
+    savedMarkers.forEach(m => map.removeLayer(m));
+    savedMarkers = [];
+    selectedLocations = [];
+    latestResults = [];
+};
+
+/* DISPLAY */
+function displayResults(results) {
+
+    const tableBody = document.querySelector("#resultsTable tbody");
+    tableBody.innerHTML = "";
+
+    results.forEach(result => {
+
+        const row = document.createElement("tr");
+
+        if (result["Condition"] === "Good") row.classList.add("good");
+        if (result["Condition"] === "Moderate") row.classList.add("moderate");
+        if (result["Condition"] === "Poor") row.classList.add("poor");
+
+        row.innerHTML = `
+            <td>${result["Image Name"]}</td>
+            <td>${result["RQI"]}</td>
+            <td>${result["Condition"]}</td>
+            <td>${result["Average Speed"]}</td>
+            <td>${result["Vehicles Per Day"]}</td>
+            <td>${result["Predicted Accidents"]}</td>
+        `;
+
+        tableBody.appendChild(row);
+    });
+}
+
+/* CHARTS */
+function createCharts(results) {
+
+    const labels = results.map(r => r["Image Name"]);
+    const rqi = results.map(r => r["RQI"]);
+    const speed = results.map(r => r["Average Speed"]);
+    const vehicles = results.map(r => r["Vehicles Per Day"]);
+    const accidents = results.map(r => r["Predicted Accidents"]);
+
+    if (rqiChart) rqiChart.destroy();
+    if (speedChart) speedChart.destroy();
+    if (vehicleChart) vehicleChart.destroy();
+    if (accidentChart) accidentChart.destroy();
+
+    rqiChart = createChart("rqiChart", "RQI", labels, rqi);
+    speedChart = createChart("speedChart", "Speed", labels, speed);
+    vehicleChart = createChart("vehicleChart", "Vehicles", labels, vehicles);
+    accidentChart = createChart("accidentChart", "Accidents", labels, accidents);
+}
+
+function createChart(id, label, labels, data) {
+    return new Chart(document.getElementById(id), {
+        type: "bar",
+        data: {
+            labels: labels,
+            datasets: [{
+                label: label,
+                data: data,
+                backgroundColor: "#00c2ff"
+            }]
+        }
+    });
+}
+
+/* PDF */
+window.downloadPDF = function() {
+
+    if (latestResults.length === 0) {
+        alert("No current analysis to download.");
+        return;
+    }
+
+    showLoading();
+
+    fetch("/download-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ results: latestResults })
+    })
+    .then(response => response.blob())
+    .then(blob => {
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "road_analysis_report.pdf";
+        a.click();
+    })
+    .catch(error => {
+        alert("PDF download failed.");
+        console.error(error);
+    })
+    .finally(() => {
+        hideLoading();
+    });
+};
+
+});
+</script>
+
+<footer style="text-align:center; margin-top:40px; padding:20px; color:#aaa; border-top:1px solid #333;">
+    <p>RoadScope © 2026</p>
+    <p>Contact: Yajur | Email: toyajurgupta@gmail.com | Phone: 9971960283</p>
+</footer>
+
+</body>
+</html>
